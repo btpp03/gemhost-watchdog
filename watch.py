@@ -37,6 +37,10 @@ def log(*a):
     print(datetime.now(BJ).strftime("%H:%M:%S"), *a, flush=True)
 
 
+def now_bj():
+    return datetime.now(BJ).strftime("%m-%d %H:%M")
+
+
 def tg(text):
     tok = os.environ.get("TG_BOT_TOKEN", "").strip()
     chat = os.environ.get("TG_CHAT_ID", "").strip()
@@ -107,18 +111,29 @@ def main():
     st, b = req("/api/auth/login", {"email": EMAIL, "password": PW, "rememberMe": False})
     if st != 200:
         log("login failed", st, b[:200])
-        tg("❌ GemHost 看门狗登录失败 (HTTP %s) | 保活无法进行 | 来源:%s | %s"
-           % (st, SOURCE, REPO_URL))
+        tg("❌ GemHost 看门狗登录失败 (HTTP %s) | 保活无法进行 | 来源:%s | %s | %s"
+           % (st, SOURCE, now_bj(), REPO_URL))
         sys.exit(1)
 
     d = get_status()
     if d is None:
-        log("status read failed")
-        tg("❌ GemHost 状态读取失败 | 保活无法判断 | 来源:%s | %s" % (SOURCE, REPO_URL))
-        sys.exit(1)
+        # 面板侧读取失败（维护/5xx/网络）：定时腿静默，下一轮再试
+        log("status read failed (panel/network) -> silent")
+        if SOURCE != "cron":
+            tg("⚠️ GemHost 状态读取失败 | 面板/网络问题 | 来源:%s | %s | %s"
+               % (SOURCE, now_bj(), REPO_URL))
+        return 0
 
     s = d.get("status")
     log("status", s, "|", session_text(d), "| source", SOURCE)
+
+    if s in (None, "unknown") or d.get("indeterminate"):
+        # 平台节点 unknown/indeterminate（如 Wings 挂了）：只能等，定时腿静默
+        log("platform indeterminate -> wait, silent")
+        if SOURCE != "cron":
+            tg("⚠️ GemHost 平台节点异常 | 面板 status=%s | 无法保活，等平台恢复 | 来源:%s | %s | %s"
+               % (s, SOURCE, now_bj(), REPO_URL))
+        return 0
 
     if s == "running":
         if SOURCE != "cron":
@@ -133,6 +148,13 @@ def main():
     for attempt in range(2):
         st, b = req("/api/servers/%s/power" % SID, {"action": "start"})
         log("start attempt", attempt, "->", st, b[:120])
+        if st == 503 and "WINGS_UNAVAILABLE" in b:
+            # 平台节点挂了，重试无意义；定时腿静默，等下一轮
+            log("node unavailable (WINGS_UNAVAILABLE) -> wait, silent")
+            if SOURCE != "cron":
+                tg("⚠️ GemHost 平台节点不可用 | 503 WINGS_UNAVAILABLE | 来源:%s | %s | %s"
+                   % (SOURCE, now_bj(), REPO_URL))
+            return 0
         for i in range(12):
             time.sleep(10)
             d2 = get_status()
@@ -160,7 +182,8 @@ def main():
                % (session_text(d3), SOURCE, REPO_URL))
         return 0
 
-    tg("❌ GemHost 保活失败 | 两轮 start 后仍非 running | 来源:%s | %s" % (SOURCE, REPO_URL))
+    tg("❌ GemHost 保活失败 | 两轮 start 后仍非 running | 来源:%s | %s | %s"
+       % (SOURCE, now_bj(), REPO_URL))
     sys.exit(1)
 
 
