@@ -105,7 +105,8 @@ def session_text(d):
 def main():
     if not EMAIL or not PW:
         log("FATAL: GH_EMAIL / GH_PW 未配置")
-        sys.exit(2)
+        # 告警走 TG；退出 0 避免 GitHub 把 run 标红并给你发失败通知
+        return 0
 
     req("/api/auth/registration-status")
     st, b = req("/api/auth/login", {"email": EMAIL, "password": PW, "rememberMe": False})
@@ -113,7 +114,7 @@ def main():
         log("login failed", st, b[:200])
         tg("❌ GemHost 看门狗登录失败 (HTTP %s) | 保活无法进行 | 来源:%s | %s | %s"
            % (st, SOURCE, now_bj(), REPO_URL))
-        sys.exit(1)
+        return 0
 
     d = get_status()
     if d is None:
@@ -184,7 +185,7 @@ def main():
 
     tg("❌ GemHost 保活失败 | 两轮 start 后仍非 running | 来源:%s | %s | %s"
        % (SOURCE, now_bj(), REPO_URL))
-    sys.exit(1)
+    return 0
 
 
 if __name__ == "__main__":
