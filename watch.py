@@ -102,6 +102,43 @@ def session_text(d):
     return "会话剩余 %d 分钟" % int(ms / 60000)
 
 
+STATE_FILE = ".watch_state.json"
+ALERT_WINDOW = 6 * 3600      # 同一类故障 6 小时内只报一次
+
+
+def load_state():
+    try:
+        with open(STATE_FILE, "r") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_state(st):
+    try:
+        with open(STATE_FILE, "w") as f:
+            json.dump(st, f)
+    except Exception as e:
+        log("state save failed:", e)
+
+
+def alert(kind, text):
+    """按类别限频：同一类故障 6 小时内只推一条；手动触发不限频。"""
+    if SOURCE != "cron":
+        tg(text)
+        return
+    st = load_state()
+    now = int(time.time())
+    last = st.get(kind + "_ts") or 0
+    if now - last < ALERT_WINDOW:
+        log("alert suppressed (%s, %ds ago)" % (kind, now - last))
+        return
+    tg(text)
+    st[kind + "_ts"] = now
+    st["last_state"] = "fail"
+    save_state(st)
+
+
 def main():
     if not EMAIL or not PW:
         log("FATAL: GH_EMAIL / GH_PW 未配置")
@@ -112,8 +149,8 @@ def main():
     st, b = req("/api/auth/login", {"email": EMAIL, "password": PW, "rememberMe": False})
     if st != 200:
         log("login failed", st, b[:200])
-        tg("❌ GemHost 看门狗登录失败 (HTTP %s) | 保活无法进行 | 来源:%s | %s | %s"
-           % (st, SOURCE, now_bj(), REPO_URL))
+        alert("login_fail", "❌ GemHost 看门狗登录失败 (HTTP %s) | 保活无法进行 | 来源:%s | %s | %s"
+              % (st, SOURCE, now_bj(), REPO_URL))
         return 0
 
     d = get_status()
@@ -121,8 +158,8 @@ def main():
         # 面板侧读取失败（维护/5xx/网络）：定时腿静默，下一轮再试
         log("status read failed (panel/network) -> silent")
         if SOURCE != "cron":
-            tg("⚠️ GemHost 状态读取失败 | 面板/网络问题 | 来源:%s | %s | %s"
-               % (SOURCE, now_bj(), REPO_URL))
+            alert("status_read", "⚠️ GemHost 状态读取失败 | 面板/网络问题 | 来源:%s | %s | %s"
+                  % (SOURCE, now_bj(), REPO_URL))
         return 0
 
     s = d.get("status")
@@ -132,8 +169,8 @@ def main():
         # 平台节点 unknown/indeterminate（如 Wings 挂了）：只能等，定时腿静默
         log("platform indeterminate -> wait, silent")
         if SOURCE != "cron":
-            tg("⚠️ GemHost 平台节点异常 | 面板 status=%s | 无法保活，等平台恢复 | 来源:%s | %s | %s"
-               % (s, SOURCE, now_bj(), REPO_URL))
+            alert("platform", "⚠️ GemHost 平台节点异常 | 面板 status=%s | 无法保活，等平台恢复 | 来源:%s | %s | %s"
+                  % (s, SOURCE, now_bj(), REPO_URL))
         return 0
 
     if s == "running":
@@ -141,7 +178,14 @@ def main():
             tg("✅ GemHost | 在线 running | 保活：无需动作 | %s | 来源:%s | %s"
                % (session_text(d), SOURCE, REPO_URL))
         else:
-            log("online, silent (cron)")
+            st = load_state()
+            if st.get("last_state") == "fail":
+                tg("✅ GemHost 已恢复 running | 上次故障已自愈 | %s | 来源:%s | %s"
+                   % (session_text(d), SOURCE, REPO_URL))
+                st["last_state"] = "ok"
+                save_state(st)
+            else:
+                log("online, silent (cron)")
         return 0
 
     log("not running -> power start")
@@ -153,8 +197,8 @@ def main():
             # 平台节点挂了，重试无意义；定时腿静默，等下一轮
             log("node unavailable (WINGS_UNAVAILABLE) -> wait, silent")
             if SOURCE != "cron":
-                tg("⚠️ GemHost 平台节点不可用 | 503 WINGS_UNAVAILABLE | 来源:%s | %s | %s"
-                   % (SOURCE, now_bj(), REPO_URL))
+                alert("wings", "⚠️ GemHost 平台节点不可用 | 503 WINGS_UNAVAILABLE | 来源:%s | %s | %s"
+                      % (SOURCE, now_bj(), REPO_URL))
             return 0
         for i in range(12):
             time.sleep(10)
@@ -183,8 +227,8 @@ def main():
                % (session_text(d3), SOURCE, REPO_URL))
         return 0
 
-    tg("❌ GemHost 保活失败 | 两轮 start 后仍非 running | 来源:%s | %s | %s"
-       % (SOURCE, now_bj(), REPO_URL))
+    alert("keepalive", "❌ GemHost 保活失败 | 两轮 start 后仍非 running | 来源:%s | %s | %s"
+          % (SOURCE, now_bj(), REPO_URL))
     return 0
 
 
