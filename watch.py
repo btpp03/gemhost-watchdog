@@ -140,6 +140,16 @@ def alert(kind, text):
 
 
 def main():
+    try:
+        return run()
+    finally:
+        # 始终落一份状态文件，保证 Actions cache 有东西可存（跨轮限频要用）
+        st = load_state()
+        st["last_run"] = int(time.time())
+        save_state(st)
+
+
+def run():
     if not EMAIL or not PW:
         log("FATAL: GH_EMAIL / GH_PW 未配置")
         # 告警走 TG；退出 0 避免 GitHub 把 run 标红并给你发失败通知
